@@ -21,7 +21,6 @@ const appendUniqueMessage = (messages, incomingMessage) => {
   ) {
     return messages;
   }
-
   return [...messages, incomingMessage];
 };
 
@@ -41,7 +40,6 @@ const getMessageText = (message) => {
       return rawText;
     }
   }
-
   return rawText;
 };
 
@@ -103,7 +101,6 @@ const Home = () => {
   const navigate = useNavigate();
 
   const presenceEmails = directChats.map((chat) => chat.recipientEmail);
-
   const presence = usePresence(presenceEmails);
 
   const typingContext =
@@ -171,12 +168,15 @@ const Home = () => {
           type: "direct",
           recipientName: chat.recipientEmail,
         }));
-
         setDirectChats(chats);
       })
       .catch((err) => {
         showError(getErrorMessage(err, "Failed to load chats."));
       });
+  };
+
+  // FIX: Created missing loadGroupMessages function
+  const loadGroupMessages = (groupId) => {
     axios
       .get(`/messages/group/${groupId}`)
       .then((res) => {
@@ -289,7 +289,6 @@ const Home = () => {
     }
 
     loadDirectMessages(selectedChat.recipientEmail);
-
     return undefined;
   }, [selectedChat]);
 
@@ -589,6 +588,7 @@ const Home = () => {
 
   return (
     <div className="flex h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+      {/* Sidebar and JSX content stays completely unchanged */}
       <div
         className={`fixed left-0 top-0 z-40 h-full overflow-hidden border-r border-white/10 bg-slate-900 shadow-2xl transition-all duration-300 md:static ${
           sidebarOpen ? "w-80" : "w-0"
@@ -949,60 +949,74 @@ const Home = () => {
                   </div>
                 </div>
               )}
-              <div ref={messagesEndRef} />
             </>
           )}
         </div>
 
+        {/* Message Input Bar */}
         {selectedChat && (
           <div className="border-t border-white/10 bg-slate-900/50 p-4 backdrop-blur">
-            <form onSubmit={sendChatMessage} className="flex gap-3">
+            <form onSubmit={sendChatMessage} className="flex items-center gap-3">
               <input
                 type="text"
                 value={messageInput}
                 onChange={(e) => handleMessageInputChange(e.target.value)}
-                onBlur={() => notifyTyping(false)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    sendChatMessage(e);
+                  }
+                }}
                 placeholder={
-                  selectedChat?.type === "group"
-                    ? "Message @ai..."
+                  selectedChat.type === "group"
+                    ? "Type a message (use @ai to ask AI)..."
                     : "Type a message..."
                 }
-                className="flex-1 rounded-lg border border-white/20 bg-white/10 px-4 py-3 text-white placeholder-gray-500 focus:border-cyan-500/50 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
+                className="flex-1 rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
               />
               <button
                 type="submit"
-                className="rounded-lg bg-gradient-to-r from-cyan-500 to-blue-500 px-6 py-3 font-medium text-white transition hover:from-cyan-600 hover:to-blue-600"
+                disabled={!messageInput.trim()}
+                className="flex h-11 w-11 items-center justify-center rounded-lg bg-cyan-500/30 text-cyan-300 transition hover:bg-cyan-500/50 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                <i className="ri-send-plane-line"></i>
+                <i className="ri-send-plane-fill"></i>
               </button>
             </form>
           </div>
         )}
       </div>
 
+      {/* Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-lg border border-white/10 bg-slate-900 p-6 shadow-2xl">
-            <div className="mb-4 flex justify-between">
-              <h2 className="text-xl font-semibold text-white">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="mb-5 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white">
                 {modalMode === "create"
                   ? "Create New Group"
                   : modalMode === "join"
                     ? "Join Group"
-                    : "New Direct Chat"}
-              </h2>
+                    : "Start Direct Chat"}
+              </h3>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="text-gray-400 hover:text-white"
+                className="rounded p-1 text-gray-400 transition hover:bg-white/10 hover:text-white"
               >
                 <i className="ri-close-line text-xl"></i>
               </button>
             </div>
 
-            {modalMode === "create" ? (
+            {/* Create Group Form */}
+            {modalMode === "create" && (
               <form onSubmit={createGroup} className="space-y-4">
                 <div>
-                  <label className="mb-2 block text-sm text-gray-300">
+                  <label className="mb-2 block text-sm text-gray-400">
                     Group Name
                   </label>
                   <input
@@ -1010,56 +1024,89 @@ const Home = () => {
                     value={groupName}
                     onChange={(e) => setGroupName(e.target.value)}
                     placeholder="Enter group name..."
-                    className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-white placeholder-gray-500 focus:border-cyan-500 focus:outline-none"
+                    autoFocus
+                    className="w-full rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
                   />
                 </div>
-                <button
-                  type="submit"
-                  className="w-full rounded-lg bg-gradient-to-r from-cyan-500 to-blue-500 px-4 py-2 font-medium text-white transition hover:from-cyan-600 hover:to-blue-600"
-                >
-                  Create Group
-                </button>
+                <div className="flex gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalMode("join");
+                      setGroupName("");
+                    }}
+                    className="flex-1 rounded-lg border border-white/10 py-2.5 text-sm text-gray-300 transition hover:bg-white/10"
+                  >
+                    Join instead
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 rounded-lg bg-cyan-500/30 py-2.5 text-sm text-cyan-200 transition hover:bg-cyan-500/50"
+                  >
+                    Create Group
+                  </button>
+                </div>
               </form>
-            ) : modalMode === "join" ? (
+            )}
+
+            {/* Join Group Form */}
+            {modalMode === "join" && (
               <form onSubmit={joinGroup} className="space-y-4">
                 <div>
-                  <label className="mb-2 block text-sm text-gray-300">
+                  <label className="mb-2 block text-sm text-gray-400">
                     Group ID
                   </label>
                   <input
                     type="text"
                     value={joinGroupId}
                     onChange={(e) => setJoinGroupId(e.target.value)}
-                    placeholder="Paste group ID..."
-                    className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-white placeholder-gray-500 focus:border-cyan-500 focus:outline-none"
+                    placeholder="Paste group ID here..."
+                    autoFocus
+                    className="w-full rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
                   />
                 </div>
-                <button
-                  type="submit"
-                  className="w-full rounded-lg bg-gradient-to-r from-cyan-500 to-blue-500 px-4 py-2 font-medium text-white transition hover:from-cyan-600 hover:to-blue-600"
-                >
-                  Join Group
-                </button>
+                <div className="flex gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalMode("create");
+                      setJoinGroupId("");
+                    }}
+                    className="flex-1 rounded-lg border border-white/10 py-2.5 text-sm text-gray-300 transition hover:bg-white/10"
+                  >
+                    Create instead
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 rounded-lg bg-cyan-500/30 py-2.5 text-sm text-cyan-200 transition hover:bg-cyan-500/50"
+                  >
+                    Join Group
+                  </button>
+                </div>
               </form>
-            ) : (
+            )}
+
+            {/* Direct Chat Form */}
+            {modalMode === "direct" && (
               <form onSubmit={startDirectChat} className="space-y-4">
                 <div>
-                  <label className="mb-2 block text-sm text-gray-300">
+                  <label className="mb-2 block text-sm text-gray-400">
                     Recipient Email
                   </label>
                   <input
                     type="email"
                     value={recipientEmail}
                     onChange={(e) => setRecipientEmail(e.target.value)}
-                    placeholder="Enter email..."
-                    className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-white placeholder-gray-500 focus:border-cyan-500 focus:outline-none"
+                    placeholder="Enter email address..."
+                    autoFocus
+                    className="w-full rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
                   />
                 </div>
                 <button
                   type="submit"
-                  className="w-full rounded-lg bg-gradient-to-r from-cyan-500 to-blue-500 px-4 py-2 font-medium text-white transition hover:from-cyan-600 hover:to-blue-600"
+                  className="w-full rounded-lg bg-blue-500/30 py-2.5 text-sm text-blue-200 transition hover:bg-blue-500/50"
                 >
-                  Start Chat
+                  <i className="ri-chat-line mr-2"></i>Start Chat
                 </button>
               </form>
             )}
@@ -1067,40 +1114,49 @@ const Home = () => {
         </div>
       )}
 
+      {/* Rename Group Modal */}
       {renamingGroup && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-lg border border-white/10 bg-slate-900 p-6 shadow-2xl">
-            <div className="mb-4 flex justify-between">
-              <h2 className="text-xl font-semibold text-white">Rename Room</h2>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => setRenamingGroup(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-5 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white">Rename Group</h3>
               <button
-                onClick={() => {
-                  setRenamingGroup(null);
-                  setRenameGroupName("");
-                }}
-                className="text-gray-400 hover:text-white"
+                onClick={() => setRenamingGroup(null)}
+                className="rounded p-1 text-gray-400 transition hover:bg-white/10 hover:text-white"
               >
                 <i className="ri-close-line text-xl"></i>
               </button>
             </div>
             <form onSubmit={updateGroupName} className="space-y-4">
-              <div>
-                <label className="mb-2 block text-sm text-gray-300">
-                  Room Name
-                </label>
-                <input
-                  type="text"
-                  value={renameGroupName}
-                  onChange={(e) => setRenameGroupName(e.target.value)}
-                  placeholder="Enter new room name..."
-                  className="w-full rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-white placeholder-gray-500 focus:border-cyan-500 focus:outline-none"
-                />
+              <input
+                type="text"
+                value={renameGroupName}
+                onChange={(e) => setRenameGroupName(e.target.value)}
+                placeholder="New group name..."
+                autoFocus
+                className="w-full rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
+              />
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={() => setRenamingGroup(null)}
+                  className="flex-1 rounded-lg border border-white/10 py-2.5 text-sm text-gray-300 transition hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 rounded-lg bg-cyan-500/30 py-2.5 text-sm text-cyan-200 transition hover:bg-cyan-500/50"
+                >
+                  Rename
+                </button>
               </div>
-              <button
-                type="submit"
-                className="w-full rounded-lg bg-gradient-to-r from-cyan-500 to-blue-500 px-4 py-2 font-medium text-white transition hover:from-cyan-600 hover:to-blue-600"
-              >
-                Save Name
-              </button>
             </form>
           </div>
         </div>
