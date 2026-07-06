@@ -1,6 +1,79 @@
+import crypto from "crypto";
+import mongoose from "mongoose";
 import groupModel from "../models/group.model.js";
 import userModel from "../models/user.model.js";
-import mongoose from "mongoose";
+
+const normalizeGroupCode = (groupCode = "") =>
+  String(groupCode).trim().toUpperCase();
+
+const buildGroupQuery = (groupIdOrCode) => {
+  const normalizedInput = String(groupIdOrCode || "").trim();
+
+  if (!normalizedInput) {
+    return null;
+  }
+
+  const queries = [];
+
+  if (mongoose.Types.ObjectId.isValid(normalizedInput)) {
+    queries.push({ _id: normalizedInput });
+  }
+
+  queries.push({ groupCode: normalizeGroupCode(normalizedInput) });
+
+  if (queries.length === 1) {
+    return queries[0];
+  }
+
+  return { $or: queries };
+};
+
+const generateUniqueGroupCode = async () => {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const groupCode = crypto.randomBytes(4).toString("hex").toUpperCase();
+    const existingGroup = await groupModel.exists({ groupCode });
+
+    if (!existingGroup) {
+      return groupCode;
+    }
+  }
+
+  throw new Error("Failed to generate a unique group ID");
+};
+
+const ensureGroupCode = async (group) => {
+  if (!group) {
+    return group;
+  }
+
+  if (group.groupCode) {
+    group.groupCode = normalizeGroupCode(group.groupCode);
+    return group;
+  }
+
+  group.groupCode = await generateUniqueGroupCode();
+  await group.save();
+  return group;
+};
+
+const populateGroup = async (group) => {
+  if (!group) {
+    return group;
+  }
+
+  await ensureGroupCode(group);
+  return group.populate("members owner");
+};
+
+const findGroupByIdentifier = async (groupIdOrCode) => {
+  const query = buildGroupQuery(groupIdOrCode);
+
+  if (!query) {
+    return null;
+  }
+
+  return groupModel.findOne(query);
+};
 
 export const createGroup = async ({ name, userId }) => {
   if (!name) {
@@ -15,6 +88,7 @@ export const createGroup = async ({ name, userId }) => {
     group = await groupModel.create({
       groupName: name,
       owner: userId,
+      groupCode: await generateUniqueGroupCode(),
       members: [userId],
     });
   } catch (error) {
@@ -32,27 +106,23 @@ export const joinGroupById = async ({ groupId, userId }) => {
     throw new Error("groupId is required");
   }
 
-  if (!mongoose.Types.ObjectId.isValid(groupId)) {
-    throw new Error("Invalid groupId");
-  }
-
   if (!userId) {
     throw new Error("userId is required");
   }
 
-  const group = await groupModel.findById(groupId);
+  const group = await findGroupByIdentifier(groupId);
   if (!group) {
     throw new Error("Group not found");
   }
 
   if (group.members.some((member) => member.toString() === userId.toString())) {
-    return group;
+    return await populateGroup(group);
   }
 
   group.members.push(userId);
   await group.save();
 
-  return await group.populate("members owner");
+  return await populateGroup(group);
 };
 
 export const inviteUserByEmail = async ({ groupId, ownerId, email }) => {
@@ -76,7 +146,7 @@ export const inviteUserByEmail = async ({ groupId, ownerId, email }) => {
     throw new Error("Email is required");
   }
 
-  const group = await groupModel.findById(groupId);
+  const group = await findGroupByIdentifier(groupId);
   if (!group) {
     throw new Error("Group not found");
   }
@@ -93,13 +163,13 @@ export const inviteUserByEmail = async ({ groupId, ownerId, email }) => {
   if (
     group.members.some((member) => member.toString() === user._id.toString())
   ) {
-    return await group.populate("members owner");
+    return await populateGroup(group);
   }
 
   group.members.push(user._id);
   await group.save();
 
-  return await group.populate("members owner");
+  return await populateGroup(group);
 };
 
 export const kickUserFromGroup = async ({
@@ -131,7 +201,7 @@ export const kickUserFromGroup = async ({
     throw new Error("Invalid userIdToRemove");
   }
 
-  const group = await groupModel.findById(groupId);
+  const group = await findGroupByIdentifier(groupId);
   if (!group) {
     throw new Error("Group not found");
   }
@@ -154,7 +224,7 @@ export const kickUserFromGroup = async ({
 
   const updatedGroup = await groupModel
     .findByIdAndUpdate(
-      groupId,
+      group._id,
       {
         $pull: {
           members: userIdToRemove,
@@ -164,7 +234,7 @@ export const kickUserFromGroup = async ({
     )
     .populate("members owner");
 
-  return updatedGroup;
+  return await populateGroup(updatedGroup);
 };
 
 export const getAllGroupByUserId = async ({ userId }) => {
@@ -176,7 +246,9 @@ export const getAllGroupByUserId = async ({ userId }) => {
     .find({
       members: userId,
     })
-    .populate("owner");
+    .populate("members owner");
+
+  await Promise.all(allUserGroups.map((group) => ensureGroupCode(group)));
 
   return allUserGroups;
 };
@@ -209,8 +281,14 @@ export const addUsersToGroup = async ({ groupId, users, userId }) => {
     throw new Error("Invalid userId");
   }
 
+  const groupQuery = buildGroupQuery(groupId);
+
+  if (!groupQuery) {
+    throw new Error("groupId is required");
+  }
+
   const group = await groupModel.findOne({
-    _id: groupId,
+    ...groupQuery,
     members: userId,
   });
 
@@ -220,7 +298,7 @@ export const addUsersToGroup = async ({ groupId, users, userId }) => {
 
   const updatedGroup = await groupModel.findOneAndUpdate(
     {
-      _id: groupId,
+      _id: group._id,
     },
     {
       $addToSet: {
@@ -234,7 +312,7 @@ export const addUsersToGroup = async ({ groupId, users, userId }) => {
     },
   );
 
-  return updatedGroup;
+  return await populateGroup(updatedGroup);
 };
 
 export const getGroupById = async ({ groupId }) => {
@@ -243,16 +321,22 @@ export const getGroupById = async ({ groupId }) => {
   }
 
   if (!mongoose.Types.ObjectId.isValid(groupId)) {
-    throw new Error("Invalid groupId");
+    const group = await findGroupByIdentifier(groupId);
+
+    if (!group) {
+      throw new Error("Group not found");
+    }
+
+    return await populateGroup(group);
   }
 
-  const group = await groupModel
-    .findOne({
-      _id: groupId,
-    })
-    .populate("members owner");
+  const group = await findGroupByIdentifier(groupId);
 
-  return group;
+  if (!group) {
+    throw new Error("Group not found");
+  }
+
+  return await populateGroup(group);
 };
 
 export const updateGroupName = async ({ groupId, ownerId, groupName }) => {
@@ -272,7 +356,7 @@ export const updateGroupName = async ({ groupId, ownerId, groupName }) => {
     throw new Error("Group name is required");
   }
 
-  const group = await groupModel.findById(groupId);
+  const group = await findGroupByIdentifier(groupId);
   if (!group) {
     throw new Error("Group not found");
   }
@@ -284,7 +368,7 @@ export const updateGroupName = async ({ groupId, ownerId, groupName }) => {
   try {
     group.groupName = groupName.trim();
     await group.save();
-    return await group.populate("members owner");
+    return await populateGroup(group);
   } catch (error) {
     if (error.code === 11000) {
       throw new Error("Group name already exists");
@@ -310,7 +394,7 @@ export const deleteGroup = async ({ groupId, ownerId }) => {
     throw new Error("Invalid ownerId");
   }
 
-  const group = await groupModel.findById(groupId);
+  const group = await findGroupByIdentifier(groupId);
   if (!group) {
     throw new Error("Group not found");
   }
@@ -319,9 +403,76 @@ export const deleteGroup = async ({ groupId, ownerId }) => {
     throw new Error("Only the group owner can delete the room");
   }
 
-  await groupModel.deleteOne({ _id: groupId });
+  await groupModel.deleteOne({ _id: group._id });
 
-  return { _id: groupId, deleted: true };
+  return { _id: group._id, deleted: true };
+};
+
+export const leaveGroup = async ({ groupId, userId }) => {
+  if (!groupId) {
+    throw new Error("groupId is required");
+  }
+
+  if (!userId) {
+    throw new Error("userId is required");
+  }
+
+  const group = await findGroupByIdentifier(groupId);
+
+  if (!group) {
+    throw new Error("Group not found");
+  }
+
+  if (group.owner.toString() === userId.toString()) {
+    throw new Error("Owner cannot leave the room. Delete the room instead.");
+  }
+
+  if (!group.members.some((member) => member.toString() === userId.toString())) {
+    throw new Error("You are not a member of this group");
+  }
+
+  const updatedGroup = await groupModel
+    .findByIdAndUpdate(
+      group._id,
+      {
+        $pull: {
+          members: userId,
+        },
+      },
+      { new: true },
+    )
+    .populate("members owner");
+
+  return await populateGroup(updatedGroup);
+};
+
+export const regenerateGroupCode = async ({ groupId, ownerId }) => {
+  if (!groupId) {
+    throw new Error("groupId is required");
+  }
+
+  if (!ownerId) {
+    throw new Error("ownerId is required");
+  }
+
+  if (!mongoose.Types.ObjectId.isValid(ownerId)) {
+    throw new Error("Invalid ownerId");
+  }
+
+  const group = await findGroupByIdentifier(groupId);
+
+  if (!group) {
+    throw new Error("Group not found");
+  }
+
+  if (group.owner.toString() !== ownerId.toString()) {
+    throw new Error("Only the group owner can regenerate the room ID");
+  }
+
+  group.groupCode = await generateUniqueGroupCode();
+  await group.save();
+
+  return await populateGroup(group);
 };
 
 export const updateFileTree = async ({ groupId, fileTree }) => {

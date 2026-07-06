@@ -8,11 +8,11 @@ console.log('Key length:', key ? key.length : 0);
 
 const genAI = new GoogleGenerativeAI(key);
 const model = genAI.getGenerativeModel({
-  model: 'gemini-2.0-flash',
+  model: process.env.GEMINI_CODE_MODEL || 'gemini-3.5-flash',
   generationConfig: {
     responseMimeType: 'application/json',
     temperature: 0.3,
-    maxOutputTokens: 4096,
+    maxOutputTokens: 2048,
   }
 });
 

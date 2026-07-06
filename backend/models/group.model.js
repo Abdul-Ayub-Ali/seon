@@ -15,6 +15,14 @@ const groupSchema = new mongoose.Schema({
     required: true,
   },
 
+  groupCode: {
+    type: String,
+    unique: true,
+    sparse: true,
+    trim: true,
+    default: null,
+  },
+
   members: [
     {
       type: mongoose.Schema.Types.ObjectId,

@@ -23,6 +23,8 @@ router.get('/profile', authMiddleware.authUser, userController.profileController
 
 router.get('/logout', authMiddleware.authUser, userController.logoutController);
 
+router.delete('/delete-account', authMiddleware.authUser, userController.deleteAccountController);
+
 
 router.get('/all', authMiddleware.authUser, userController.getAllUsersController);
 

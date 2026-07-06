@@ -30,14 +30,20 @@ router.put(
 router.post(
   "/join",
   authMiddleWare.authUser,
-  body("groupId").trim().notEmpty().withMessage("Group ID is required"),
+  body("groupId")
+    .trim()
+    .notEmpty()
+    .withMessage("Group ID or room code is required"),
   groupController.joinGroup,
 );
 
 router.put(
   "/join",
   authMiddleWare.authUser,
-  body("groupId").trim().notEmpty().withMessage("Group ID is required"),
+  body("groupId")
+    .trim()
+    .notEmpty()
+    .withMessage("Group ID or room code is required"),
   groupController.joinGroup,
 );
 
@@ -58,11 +64,25 @@ router.put(
 );
 
 router.put(
+  "/leave",
+  authMiddleWare.authUser,
+  body("groupId").trim().notEmpty().withMessage("Group ID is required"),
+  groupController.leaveGroup,
+);
+
+router.put(
   "/update-name",
   authMiddleWare.authUser,
   body("groupId").trim().notEmpty().withMessage("Group ID is required"),
   body("groupName").trim().notEmpty().withMessage("Group name is required"),
   groupController.updateGroupName,
+);
+
+router.put(
+  "/regenerate-id",
+  authMiddleWare.authUser,
+  body("groupId").trim().notEmpty().withMessage("Group ID is required"),
+  groupController.regenerateGroupCode,
 );
 
 router.delete(

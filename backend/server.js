@@ -29,11 +29,14 @@ const io = new Server(server, {
     origin: "*",
   },
 });
+app.set("io", io);
 
 const getUserRoom = (email) =>
   `user:${messageService.normalizeEmail(email)}`;
 
 const getGroupRoom = (groupId) => `group:${groupId}`;
+const aiMentionPattern = /(^|\s)@ai\b/i;
+const aiMentionCleanupPattern = /(^|\s)@ai\b/gi;
 
 const respond = (ack, payload) => {
   if (typeof ack === "function") {
@@ -219,7 +222,9 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("send-group-message", async ({ groupId, content } = {}, ack) => {
+  socket.on(
+    "send-group-message",
+    async ({ groupId, content, aiMode } = {}, ack) => {
     try {
       await presenceService.ensureUserExists(
         socket.user._id,
@@ -242,17 +247,21 @@ io.on("connection", (socket) => {
         data: { message: savedMessage },
       });
 
-      if (savedMessage.content.includes("@ai")) {
-        const prompt = savedMessage.content.replace(/@ai/gi, "").trim();
-
-        if (!prompt) {
-          return;
-        }
+      if (aiMentionPattern.test(savedMessage.content)) {
+        const activeAiMode = aiMode === "code" ? "code" : "chat";
+        const prompt = savedMessage.content
+          .replace(aiMentionCleanupPattern, " ")
+          .trim();
+        const effectivePrompt =
+          prompt ||
+          "A user mentioned @ai in a group chat without any other text. Reply briefly and ask how you can help.";
 
         io.to(getGroupRoom(groupId)).emit("ai-thinking", { groupId });
 
         try {
-          const result = await generateResult(prompt);
+          const result = await generateResult(effectivePrompt, {
+            mode: activeAiMode,
+          });
           const aiMessage = await messageService.saveAiGroupMessage({
             groupId,
             content: result,
@@ -284,7 +293,8 @@ io.on("connection", (socket) => {
         error: error.message,
       });
     }
-  });
+  },
+  );
 
   socket.on(
     "send-direct-message",

@@ -9,7 +9,12 @@ import {
   leaveGroupRoom,
   subscribeToSocketEvent,
 } from "../config/socket";
-import { getErrorMessage, showError, showSuccess } from "../utils/toast";
+import {
+  getErrorMessage,
+  showError,
+  showInfo,
+  showSuccess,
+} from "../utils/toast";
 import { useTypingIndicator } from "../hooks/usePresence";
 import Markdown from "markdown-to-jsx";
 import hljs from "highlight.js";
@@ -144,12 +149,7 @@ const Group = () => {
 
   const isOwner =
     group?.owner?._id?.toString() === user?._id?.toString();
-
-  const aiMessages = messages.filter((msg) => {
-    const isAi = msg.sender?._id === "ai";
-    const text = getMessageText(msg);
-    return isAi || /@ai/i.test(text);
-  });
+  const currentRoomCode = group?.groupCode || group?._id || "";
 
   const handleUserClick = (id) => {
     setSelectedUserId((prev) => {
@@ -164,17 +164,17 @@ const Group = () => {
   };
 
   const copyRoomId = async () => {
-    if (!group?._id) {
+    if (!currentRoomCode) {
       return;
     }
 
     try {
-      await navigator.clipboard.writeText(group._id);
+      await navigator.clipboard.writeText(String(currentRoomCode));
       setCopiedRoomId(true);
-      showSuccess("Room ID copied");
+      showSuccess("Room code copied");
       setTimeout(() => setCopiedRoomId(false), 2000);
     } catch {
-      showError("Could not copy room ID. Please copy it manually.");
+      showError("Could not copy room code. Please copy it manually.");
     }
   };
 
@@ -223,15 +223,54 @@ const Group = () => {
       return;
     }
 
+    setLoadingGroupAction(true);
     axios
       .delete(`/groups/delete/${routeGroupId}`)
       .then(() => {
-        showSuccess("Room deleted successfully");
+        leaveGroupRoom(routeGroupId);
         navigate("/home");
       })
       .catch((err) => {
         showError(getErrorMessage(err, "Failed to delete room."));
-      });
+      })
+      .finally(() => setLoadingGroupAction(false));
+  };
+
+  const leaveRoom = () => {
+    if (!window.confirm("Leave this room? You can rejoin later with the room code.")) {
+      return;
+    }
+
+    setLoadingGroupAction(true);
+    axios
+      .put("/groups/leave", { groupId: routeGroupId })
+      .then(() => {
+        leaveGroupRoom(routeGroupId);
+        navigate("/home");
+      })
+      .catch((err) => {
+        showError(getErrorMessage(err, "Failed to leave the room."));
+      })
+      .finally(() => setLoadingGroupAction(false));
+  };
+
+  const regenerateRoomId = () => {
+    if (!window.confirm("Regenerate the room code? The old code will stop working.")) {
+      return;
+    }
+
+    setLoadingGroupAction(true);
+    axios
+      .put("/groups/regenerate-id", { groupId: routeGroupId })
+      .then((res) => {
+        setGroup(res.data.group);
+        setCopiedRoomId(false);
+        showSuccess("Room code regenerated");
+      })
+      .catch((err) => {
+        showError(getErrorMessage(err, "Failed to regenerate the room code."));
+      })
+      .finally(() => setLoadingGroupAction(false));
   };
 
   const addCollaborators = () => {
@@ -258,7 +297,7 @@ const Group = () => {
       .finally(() => setLoadingGroupAction(false));
   };
 
-  const sendAiMessage = (e) => {
+  const sendGroupMessage = (e) => {
     e?.preventDefault();
 
     const trimmedMessage = message.trim();
@@ -266,15 +305,12 @@ const Group = () => {
       return;
     }
 
-    const content = /@ai/i.test(trimmedMessage)
-      ? trimmedMessage
-      : `@ai ${trimmedMessage}`;
-
     setSending(true);
     notifyTyping(false);
     emitWithAck("send-group-message", {
       groupId: routeGroupId,
-      content,
+      content: trimmedMessage,
+      aiMode: "code",
     })
       .then(() => setMessage(""))
       .catch((error) => {
@@ -332,7 +368,7 @@ const Group = () => {
       top: messageBoxRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [aiMessages]);
+  }, [messages, aiThinking]);
 
   useEffect(() => {
     if (!routeGroupId) {
@@ -383,6 +419,56 @@ const Group = () => {
       }
     });
 
+    const unsubscribeGroupUpdated = subscribeToSocketEvent(
+      "group-updated",
+      ({ group: updatedGroup }) => {
+        if (updatedGroup?._id === routeGroupId) {
+          setGroup(updatedGroup);
+        }
+      },
+    );
+
+    const unsubscribeGroupMemberLeft = subscribeToSocketEvent(
+      "group-member-left",
+      ({ memberEmail }) => {
+        if (!memberEmail || memberEmail === user?.email) {
+          return;
+        }
+
+        showInfo(`${memberEmail} left the room.`);
+      },
+    );
+
+    const unsubscribeGroupMemberRemoved = subscribeToSocketEvent(
+      "group-member-removed",
+      ({ memberEmail }) => {
+        if (!memberEmail || memberEmail === user?.email) {
+          return;
+        }
+
+        showInfo(`${memberEmail} was removed from the room.`);
+      },
+    );
+
+    const unsubscribeGroupRemoved = subscribeToSocketEvent(
+      "group-removed",
+      ({ groupId, reason }) => {
+        if (groupId !== routeGroupId) {
+          return;
+        }
+
+        if (reason === "left") {
+          showSuccess("You left the room.");
+        } else if (reason === "deleted") {
+          showSuccess("Room deleted successfully.");
+        } else {
+          showError("You were removed from this room.");
+        }
+
+        navigate("/home");
+      },
+    );
+
     axios
       .get(`/groups/get-group/${routeGroupId}`)
       .then((res) => setGroup(res.data.group))
@@ -402,9 +488,13 @@ const Group = () => {
       unsubscribeGroupMessages();
       unsubscribeAiThinking();
       unsubscribeAiDone();
+      unsubscribeGroupUpdated();
+      unsubscribeGroupMemberLeft();
+      unsubscribeGroupMemberRemoved();
+      unsubscribeGroupRemoved();
       leaveGroupRoom(routeGroupId);
     };
-  }, [routeGroupId]);
+  }, [navigate, routeGroupId]);
 
   return (
     <main className="flex h-screen w-full overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100">
@@ -429,26 +519,49 @@ const Group = () => {
               {group?.groupName || "Loading room..."}
             </h1>
             <p className="mt-2 text-sm text-slate-400">
-              Share the room ID below so others can join this space.
+              Share the room code below so others can join this space.
             </p>
           </div>
 
           <div className="rounded-[1.75rem] border border-white/10 bg-slate-950/70 p-5 shadow-2xl ring-1 ring-white/5">
             <p className="text-xs font-semibold uppercase tracking-[0.28em] text-cyan-300/80">
-              Room ID
+              Room Code
             </p>
             <p className="mt-3 break-all rounded-2xl bg-slate-900 px-4 py-3 font-mono text-sm text-slate-200">
-              {group?._id || "Loading..."}
+              {currentRoomCode || "Loading..."}
             </p>
-            <button
-              type="button"
-              onClick={copyRoomId}
-              disabled={!group?._id}
-              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-500 px-4 py-3 text-sm font-semibold text-white transition hover:from-cyan-600 hover:to-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <i className="ri-file-copy-line"></i>
-              {copiedRoomId ? "Copied!" : "Copy & Share Room ID"}
-            </button>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={copyRoomId}
+                disabled={!currentRoomCode}
+                className="inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-500 px-4 py-3 text-sm font-semibold text-white transition hover:from-cyan-600 hover:to-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <i className="ri-file-copy-line"></i>
+                {copiedRoomId ? "Copied!" : "Copy Room Code"}
+              </button>
+              {isOwner ? (
+                <button
+                  type="button"
+                  onClick={regenerateRoomId}
+                  disabled={loadingGroupAction}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <i className="ri-refresh-line"></i>
+                  Regenerate Code
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={leaveRoom}
+                  disabled={loadingGroupAction}
+                  className="inline-flex items-center justify-center gap-2 rounded-2xl border border-white/10 bg-white/5 px-4 py-3 text-sm font-semibold text-white transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <i className="ri-logout-box-line"></i>
+                  Exit Room
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="rounded-[1.75rem] border border-white/10 bg-slate-950/70 p-5 shadow-2xl ring-1 ring-white/5">
@@ -538,7 +651,8 @@ const Group = () => {
             <button
               type="button"
               onClick={deleteRoom}
-              className="w-full rounded-2xl bg-red-500/15 px-4 py-3 text-sm font-semibold text-red-300 transition hover:bg-red-500/25"
+              disabled={loadingGroupAction}
+              className="w-full rounded-2xl bg-red-500/15 px-4 py-3 text-sm font-semibold text-red-300 transition hover:bg-red-500/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Delete Room
             </button>
@@ -546,18 +660,18 @@ const Group = () => {
         </div>
       </aside>
 
-      {/* AI Assistant - full width */}
+      {/* Room chat - full width */}
       <section className="flex min-w-0 flex-1 flex-col">
         <header className="border-b border-white/10 bg-slate-900/50 px-6 py-5 backdrop-blur">
           <p className="text-xs font-semibold uppercase tracking-[0.28em] text-cyan-300/80">
-            AI Assistant
+            Group Chat
           </p>
           <h2 className="mt-2 text-2xl font-semibold text-white">
-            Chat with @ai
+            Chat in this room
           </h2>
           <p className="mt-2 text-sm text-slate-400">
-            Ask questions, generate code, or get help for this room. Messages
-            are sent with @ai automatically.
+            Send normal messages here. Add <span className="text-cyan-300">@ai</span>{" "}
+            anywhere in a message when you want the coding assistant to help in this room.
           </p>
           {typingUsers.length > 0 && (
             <p className="mt-2 text-xs text-cyan-300">
@@ -571,22 +685,23 @@ const Group = () => {
           ref={messageBoxRef}
           className="message-box hide-scrollbar flex-1 space-y-4 overflow-y-auto px-6 py-6"
         >
-          {aiMessages.length === 0 ? (
+          {messages.length === 0 ? (
             <div className="flex h-full min-h-[320px] items-center justify-center">
               <div className="max-w-md text-center">
                 <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-cyan-500/15 text-3xl text-cyan-300">
-                  <i className="ri-robot-2-line"></i>
+                  <i className="ri-chat-3-line"></i>
                 </div>
                 <h3 className="text-xl font-semibold text-white">
-                  Start a conversation with AI
+                  Start the room conversation
                 </h3>
                 <p className="mt-2 text-sm text-slate-400">
-                  Type a prompt below to ask @ai for help in this room.
+                  Send a normal message, or include <span className="text-cyan-300">@ai</span>{" "}
+                  when you want coding help from AI.
                 </p>
               </div>
             </div>
           ) : (
-            aiMessages.map((msg, index) => {
+            messages.map((msg, index) => {
               const senderEmail = getSenderEmail(msg);
               const isAi = msg.sender?._id === "ai";
               const isCurrentUser = !isAi && senderEmail === user?.email;
@@ -609,7 +724,7 @@ const Group = () => {
                     }`}
                   >
                     <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-                      {isAi ? "AI Response" : senderEmail || "Peer"}
+                      {isAi ? "AI" : senderEmail || "Peer"}
                     </p>
                     {isAi ? (
                       renderAiResponse(getMessageText(msg))
@@ -640,21 +755,21 @@ const Group = () => {
         </div>
 
         <div className="border-t border-white/10 bg-slate-900/70 p-5 backdrop-blur">
-          <form onSubmit={sendAiMessage} className="mx-auto flex max-w-5xl gap-3">
+          <form onSubmit={sendGroupMessage} className="mx-auto flex max-w-5xl gap-3">
             <input
               value={message}
               onChange={(e) => handleMessageChange(e.target.value)}
               onBlur={() => notifyTyping(false)}
               type="text"
-              placeholder="Ask @ai anything for this room..."
+              placeholder="Type a message. Use @ai when you want coding help..."
               className="flex-1 rounded-2xl border border-white/10 bg-slate-950 px-5 py-4 text-sm text-white placeholder:text-slate-500 focus:border-cyan-500/50 focus:outline-none focus:ring-2 focus:ring-cyan-500/20"
             />
             <button
               type="submit"
-              disabled={sending || !message.trim() || aiThinking}
+              disabled={sending || !message.trim()}
               className="inline-flex items-center justify-center rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-500 px-6 py-4 text-sm font-semibold text-white transition hover:from-cyan-600 hover:to-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {sending || aiThinking ? (
+              {sending ? (
                 "Sending..."
               ) : (
                 <>

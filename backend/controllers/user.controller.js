@@ -4,6 +4,47 @@ import * as presenceService from "../services/presence.service.js";
 import { validationResult } from "express-validator";
 import redisClient from "../services/redis.service.js";
 
+const getUserRoom = (email = "") => `user:${String(email).trim().toLowerCase()}`;
+const getGroupRoom = (groupId) => `group:${groupId}`;
+
+const emitToUserEmails = (io, eventName, userEmails = [], payload = {}) => {
+  if (!io) {
+    return;
+  }
+
+  userEmails.filter(Boolean).forEach((email) => {
+    io.to(getUserRoom(email)).emit(eventName, payload);
+  });
+};
+
+const emitGroupUpdate = (io, group) => {
+  if (!io || !group?._id) {
+    return;
+  }
+
+  const payloadGroup =
+    typeof group.toObject === "function" ? group.toObject() : group;
+  const groupId = payloadGroup._id?.toString?.() || payloadGroup._id;
+  const memberEmails = (payloadGroup.members || [])
+    .map((member) => (typeof member === "object" ? member?.email : null))
+    .filter(Boolean);
+
+  io.to(getGroupRoom(groupId)).emit("group-updated", { group: payloadGroup });
+
+  memberEmails.forEach((email) => {
+    io.to(getUserRoom(email)).emit("group-updated", { group: payloadGroup });
+  });
+};
+
+const emitGroupRemoved = (io, groupId, userEmails = [], reason = "removed") => {
+  if (!groupId) {
+    return;
+  }
+
+  const payload = { groupId, reason };
+  emitToUserEmails(io, "group-removed", userEmails, payload);
+};
+
 export const createUserController = async (req, res) => {
   const errors = validationResult(req);
 
@@ -120,6 +161,67 @@ export const logoutController = async (req, res) => {
   } catch (err) {
     console.log(err);
     res.status(400).send(err.message);
+  }
+};
+
+export const deleteAccountController = async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token =
+      req.cookies.token || (authHeader ? authHeader.split(" ")[1] : null);
+
+    const summary = await userService.deleteUserAccount({
+      userId: req.user._id,
+      email: req.user.email,
+    });
+
+    if (token) {
+      await redisClient.set(token, "deleted", "EX", 60 * 60 * 24);
+    }
+
+    const io = req.app.get("io");
+    const deletedEmail = summary.deletedUser.email;
+
+    summary.ownedGroups.forEach((group) => {
+      const memberEmails = (group.members || [])
+        .map((member) => (typeof member === "object" ? member?.email : null))
+        .filter(Boolean);
+
+      emitGroupRemoved(
+        io,
+        group._id?.toString?.() || group._id,
+        memberEmails,
+        "deleted",
+      );
+    });
+
+    summary.remainingGroups.forEach((group) => {
+      emitGroupUpdate(io, group);
+    });
+
+    Array.from(new Set(summary.directChatCounterpartEmails)).forEach((email) => {
+      io?.to(getUserRoom(email)).emit("direct-chat-removed", {
+        recipientEmail: deletedEmail,
+      });
+    });
+
+    io?.to(getUserRoom(deletedEmail)).emit("account-deleted", {
+      message: "Your account was removed. Please register again.",
+    });
+
+    res.status(200).json({
+      message: "Account deleted successfully",
+    });
+  } catch (error) {
+    if (error.code === "USER_DELETED") {
+      return res.status(404).json({
+        error: "Account no longer exists",
+        code: "USER_DELETED",
+      });
+    }
+
+    console.log(error);
+    res.status(400).json({ error: error.message });
   }
 };
 

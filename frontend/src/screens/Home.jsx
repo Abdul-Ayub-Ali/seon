@@ -10,7 +10,12 @@ import {
   leaveGroupRoom,
   subscribeToSocketEvent,
 } from "../config/socket";
-import { getErrorMessage, showError, showSuccess } from "../utils/toast";
+import {
+  getErrorMessage,
+  showError,
+  showInfo,
+  showSuccess,
+} from "../utils/toast";
 import { formatLastSeen } from "../hooks/useSessionGuard";
 import { usePresence, useTypingIndicator } from "../hooks/usePresence";
 
@@ -36,17 +41,11 @@ const getMessageText = (message) => {
     try {
       const parsedMessage = JSON.parse(rawText);
       return parsedMessage.text || rawText;
-    } catch (error) {
+    } catch {
       return rawText;
     }
   }
   return rawText;
-};
-
-const isAiRelatedMessage = (message) => {
-  const isAi = message?.sender?._id === "ai";
-  const text = message?.content || message?.message || "";
-  return isAi || /@ai/i.test(text);
 };
 
 const upsertDirectChat = (currentChats, currentUserEmail, message) => {
@@ -88,6 +87,7 @@ const Home = () => {
   const [groupName, setGroupName] = useState("");
   const [joinGroupId, setJoinGroupId] = useState("");
   const [recipientEmail, setRecipientEmail] = useState("");
+  const [isCreatingGroup, setIsCreatingGroup] = useState(false);
   const [deletingChatEmail, setDeletingChatEmail] = useState(null);
   const [deletingGroupId, setDeletingGroupId] = useState(null);
   const [renamingGroup, setRenamingGroup] = useState(null);
@@ -97,6 +97,7 @@ const Home = () => {
   const messagesEndRef = useRef(null);
   const selectedChatRef = useRef(null);
   const typingStopTimerRef = useRef(null);
+  const createGroupLockRef = useRef(false);
 
   const navigate = useNavigate();
 
@@ -116,6 +117,13 @@ const Home = () => {
     currentUserEmail: user?.email,
   });
 
+  const selectedChatKey =
+    selectedChat?.type === "group"
+      ? selectedChat._id
+      : selectedChat?.type === "direct"
+        ? selectedChat.recipientEmail
+        : null;
+
   useEffect(() => {
     selectedChatRef.current = selectedChat;
   }, [selectedChat]);
@@ -123,6 +131,114 @@ const Home = () => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setModalMode("create");
+    setGroupName("");
+    setJoinGroupId("");
+    setRecipientEmail("");
+  };
+
+  const openCreateModal = () => {
+    setModalMode("create");
+    setGroupName("");
+    setJoinGroupId("");
+    setRecipientEmail("");
+    setIsModalOpen(true);
+  };
+
+  const openJoinModal = () => {
+    setModalMode("join");
+    setGroupName("");
+    setJoinGroupId("");
+    setRecipientEmail("");
+    setIsModalOpen(true);
+  };
+
+  const openDirectModal = () => {
+    setModalMode("direct");
+    setGroupName("");
+    setJoinGroupId("");
+    setRecipientEmail("");
+    setIsModalOpen(true);
+  };
+
+  const upsertGroupState = (updatedGroup) => {
+    if (!updatedGroup?._id) {
+      return;
+    }
+
+    setGroups((currentGroups) => {
+      const existingIndex = currentGroups.findIndex(
+        (group) => group._id === updatedGroup._id,
+      );
+
+      if (existingIndex === -1) {
+        return [updatedGroup, ...currentGroups];
+      }
+
+      return currentGroups.map((group) =>
+        group._id === updatedGroup._id ? updatedGroup : group,
+      );
+    });
+
+    setSelectedChat((currentSelectedChat) => {
+      if (
+        currentSelectedChat?.type !== "group" ||
+        currentSelectedChat._id !== updatedGroup._id
+      ) {
+        return currentSelectedChat;
+      }
+
+      return {
+        ...updatedGroup,
+        type: "group",
+      };
+    });
+  };
+
+  const removeGroupState = (groupId) => {
+    if (!groupId) {
+      return;
+    }
+
+    setGroups((currentGroups) =>
+      currentGroups.filter((group) => group._id !== groupId),
+    );
+    setGroupPreviews((prev) => {
+      const next = { ...prev };
+      delete next[groupId];
+      return next;
+    });
+    setAiThinkingGroupId((current) => (current === groupId ? null : current));
+
+    if (
+      selectedChatRef.current?.type === "group" &&
+      selectedChatRef.current._id === groupId
+    ) {
+      setSelectedChat(null);
+      setMessages([]);
+    }
+  };
+
+  const removeDirectChatState = (recipientEmail) => {
+    if (!recipientEmail) {
+      return;
+    }
+
+    setDirectChats((currentChats) =>
+      currentChats.filter((chat) => chat.recipientEmail !== recipientEmail),
+    );
+
+    if (
+      selectedChatRef.current?.type === "direct" &&
+      selectedChatRef.current.recipientEmail === recipientEmail
+    ) {
+      setSelectedChat(null);
+      setMessages([]);
+    }
+  };
 
   const loadGroups = () => {
     axios
@@ -142,9 +258,9 @@ const Home = () => {
       axios
         .get(`/messages/group/${group._id}`)
         .then((res) => {
-          const aiMsgs = (res.data.messages || []).filter(isAiRelatedMessage);
-          if (aiMsgs.length) {
-            const lastMsg = aiMsgs[aiMsgs.length - 1];
+          const groupMessages = res.data.messages || [];
+          if (groupMessages.length) {
+            const lastMsg = groupMessages[groupMessages.length - 1];
             setGroupPreviews((prev) => ({
               ...prev,
               [group._id]: getMessageText(lastMsg),
@@ -231,11 +347,12 @@ const Home = () => {
     const unsubscribeGroupMessages = subscribeToSocketEvent(
       "group-message",
       (incomingMessage) => {
-        if (isAiRelatedMessage(incomingMessage)) {
-          setGroupPreviews((prev) => ({
-            ...prev,
-            [incomingMessage.groupId]: getMessageText(incomingMessage),
-          }));
+        setGroupPreviews((prev) => ({
+          ...prev,
+          [incomingMessage.groupId]: getMessageText(incomingMessage),
+        }));
+
+        if (incomingMessage?.sender?._id === "ai") {
           setAiThinkingGroupId((current) =>
             current === incomingMessage.groupId ? null : current,
           );
@@ -263,11 +380,68 @@ const Home = () => {
       setAiThinkingGroupId((current) => (current === groupId ? null : current));
     });
 
+    const unsubscribeGroupUpdated = subscribeToSocketEvent(
+      "group-updated",
+      ({ group }) => {
+        upsertGroupState(group);
+      },
+    );
+
+    const unsubscribeGroupMemberLeft = subscribeToSocketEvent(
+      "group-member-left",
+      ({ memberEmail }) => {
+        if (!memberEmail || memberEmail === user?.email) {
+          return;
+        }
+
+        showInfo(`${memberEmail} left the room.`);
+      },
+    );
+
+    const unsubscribeGroupMemberRemoved = subscribeToSocketEvent(
+      "group-member-removed",
+      ({ memberEmail }) => {
+        if (!memberEmail || memberEmail === user?.email) {
+          return;
+        }
+
+        showInfo(`${memberEmail} was removed from the room.`);
+      },
+    );
+
+    const unsubscribeGroupRemoved = subscribeToSocketEvent(
+      "group-removed",
+      ({ groupId, reason }) => {
+        if (reason === "left") {
+          showSuccess("You left the room.");
+        } else if (reason === "deleted") {
+          showSuccess("Room deleted successfully.");
+        } else {
+          showError("You were removed from this room.");
+        }
+
+        removeGroupState(groupId);
+      },
+    );
+
+    const unsubscribeDirectChatRemoved = subscribeToSocketEvent(
+      "direct-chat-removed",
+      ({ recipientEmail }) => {
+        showError("That direct chat was removed.");
+        removeDirectChatState(recipientEmail);
+      },
+    );
+
     return () => {
       unsubscribeDirectMessages();
       unsubscribeGroupMessages();
       unsubscribeAiThinking();
       unsubscribeAiDone();
+      unsubscribeGroupUpdated();
+      unsubscribeGroupMemberLeft();
+      unsubscribeGroupMemberRemoved();
+      unsubscribeGroupRemoved();
+      unsubscribeDirectChatRemoved();
     };
   }, [user?.email]);
 
@@ -290,7 +464,7 @@ const Home = () => {
 
     loadDirectMessages(selectedChat.recipientEmail);
     return undefined;
-  }, [selectedChat]);
+  }, [selectedChatKey]);
 
   const createGroup = (e) => {
     e.preventDefault();
@@ -301,16 +475,26 @@ const Home = () => {
       return;
     }
 
+    if (createGroupLockRef.current) {
+      return;
+    }
+
+    createGroupLockRef.current = true;
+    setIsCreatingGroup(true);
+
     axios
       .post("/groups/create", { groupName: trimmedName })
       .then(() => {
-        setIsModalOpen(false);
-        setGroupName("");
+        closeModal();
         loadGroups();
         showSuccess("Group created successfully");
       })
       .catch((error) => {
         showError(getErrorMessage(error, "Failed to create group."));
+      })
+      .finally(() => {
+        createGroupLockRef.current = false;
+        setIsCreatingGroup(false);
       });
   };
 
@@ -319,15 +503,14 @@ const Home = () => {
     const trimmedId = joinGroupId.trim();
 
     if (!trimmedId) {
-      showError("Group ID cannot be empty.");
+      showError("Group ID or room code cannot be empty.");
       return;
     }
 
     axios
       .post("/groups/join", { groupId: trimmedId })
       .then(() => {
-        setIsModalOpen(false);
-        setJoinGroupId("");
+        closeModal();
         loadGroups();
         showSuccess("Joined group successfully");
       })
@@ -499,9 +682,8 @@ const Home = () => {
       selectedChat.type === "group"
         ? emitWithAck("send-group-message", {
             groupId: selectedChat._id,
-            content: /@ai/i.test(trimmedMessage)
-              ? trimmedMessage
-              : `@ai ${trimmedMessage}`,
+            content: trimmedMessage,
+            aiMode: "chat",
           })
         : emitWithAck("send-direct-message", {
             recipientEmail: selectedChat.recipientEmail,
@@ -581,10 +763,7 @@ const Home = () => {
     return formatLastSeen(recipientPresence?.lastSeenAt);
   };
 
-  const displayedMessages =
-    selectedChat?.type === "group"
-      ? messages.filter(isAiRelatedMessage)
-      : messages;
+  const displayedMessages = messages;
 
   return (
     <div className="flex h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
@@ -858,19 +1037,13 @@ const Home = () => {
                 </p>
                 <div className="flex justify-center gap-3">
                   <button
-                    onClick={() => {
-                      setModalMode("create");
-                      setIsModalOpen(true);
-                    }}
+                    onClick={openCreateModal}
                     className="rounded-lg bg-cyan-500/20 px-6 py-2 text-cyan-300 transition hover:bg-cyan-500/30"
                   >
                     <i className="ri-add-line mr-2"></i> New Group
                   </button>
                   <button
-                    onClick={() => {
-                      setModalMode("direct");
-                      setIsModalOpen(true);
-                    }}
+                    onClick={openDirectModal}
                     className="rounded-lg bg-blue-500/20 px-6 py-2 text-blue-300 transition hover:bg-blue-500/30"
                   >
                     <i className="ri-chat-line mr-2"></i> New Chat
@@ -884,7 +1057,7 @@ const Home = () => {
                 <div className="flex h-full items-center justify-center">
                   <p className="text-gray-500">
                     {selectedChat.type === "group"
-                      ? "No @ai conversation yet. Send a message with @ai to start."
+                      ? "No messages yet. Send a normal message or use @ai for a chat reply."
                       : "No messages yet. Start the conversation!"}
                   </p>
                 </div>
@@ -968,7 +1141,7 @@ const Home = () => {
                 }}
                 placeholder={
                   selectedChat.type === "group"
-                    ? "Type a message (use @ai to ask AI)..."
+                    ? "Type a message (use @ai for a chat reply)..."
                     : "Type a message..."
                 }
                 className="flex-1 rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
@@ -989,7 +1162,7 @@ const Home = () => {
       {isModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
-          onClick={() => setIsModalOpen(false)}
+          onClick={closeModal}
         >
           <div
             className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 shadow-2xl"
@@ -1005,7 +1178,7 @@ const Home = () => {
                     : "Start Direct Chat"}
               </h3>
               <button
-                onClick={() => setIsModalOpen(false)}
+                onClick={closeModal}
                 className="rounded p-1 text-gray-400 transition hover:bg-white/10 hover:text-white"
               >
                 <i className="ri-close-line text-xl"></i>
@@ -1031,19 +1204,17 @@ const Home = () => {
                 <div className="flex gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      setModalMode("join");
-                      setGroupName("");
-                    }}
+                    onClick={openJoinModal}
                     className="flex-1 rounded-lg border border-white/10 py-2.5 text-sm text-gray-300 transition hover:bg-white/10"
                   >
                     Join instead
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 rounded-lg bg-cyan-500/30 py-2.5 text-sm text-cyan-200 transition hover:bg-cyan-500/50"
+                    disabled={isCreatingGroup}
+                    className="flex-1 rounded-lg bg-cyan-500/30 py-2.5 text-sm text-cyan-200 transition hover:bg-cyan-500/50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    Create Group
+                    {isCreatingGroup ? "Creating..." : "Create Group"}
                   </button>
                 </div>
               </form>
@@ -1054,13 +1225,13 @@ const Home = () => {
               <form onSubmit={joinGroup} className="space-y-4">
                 <div>
                   <label className="mb-2 block text-sm text-gray-400">
-                    Group ID
+                    Group ID or Room Code
                   </label>
                   <input
                     type="text"
                     value={joinGroupId}
                     onChange={(e) => setJoinGroupId(e.target.value)}
-                    placeholder="Paste group ID here..."
+                    placeholder="Paste group ID or room code here..."
                     autoFocus
                     className="w-full rounded-lg border border-white/10 bg-white/5 px-4 py-3 text-sm text-white placeholder-gray-500 outline-none transition focus:border-cyan-500/50 focus:bg-white/10"
                   />
@@ -1068,10 +1239,7 @@ const Home = () => {
                 <div className="flex gap-3 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      setModalMode("create");
-                      setJoinGroupId("");
-                    }}
+                    onClick={openCreateModal}
                     className="flex-1 rounded-lg border border-white/10 py-2.5 text-sm text-gray-300 transition hover:bg-white/10"
                   >
                     Create instead
